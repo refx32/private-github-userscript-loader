@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         Private GitHub file fetcher
+// @name         Private GitHub userscript loader
 // @namespace    local.private-github-file-fetcher
-// @version      1.0.0
-// @description  Fetch a private GitHub file with a fine-grained PAT
+// @version      2.0.0
+// @description  Fetch and execute a private GitHub userscript with a fine-grained PAT
 // @match        https://example.com/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -11,16 +11,24 @@
 // @connect      api.github.com
 // @connect      raw.githubusercontent.com
 // @noframes
+// Remote metadata is ignored. Add required permissions to this loader.
 // ==/UserScript==
 
 (() => {
-  "use strict";
-
+  // Keep non-strict so evaluated code keeps its original sloppy-mode behavior
+  // unless the remote file declares "use strict" itself.
   const CONFIG = {
     owner: "YOUR_GITHUB_OWNER",
     repo: "YOUR_PRIVATE_REPOSITORY",
     path: "scripts/my-script.user.js",
     ref: "main",
+
+    // WARNING: executes the downloaded code on every page matched above.
+    // Only enable this for a repository you control.
+    executeRemote: true,
+
+    // Optional: require an exact remote @name before executing, or "" to skip.
+    expectedRemoteName: "",
 
     // Recommended: false. The Contents API is GitHub's documented,
     // PAT-authenticated way to obtain raw file contents.
@@ -105,17 +113,52 @@
     return text;
   }
 
+  function getMetadataValue(fileText, key) {
+    const match = fileText.match(
+      new RegExp(`^\\s*//\\s*@${key}\\s+(.+?)\\s*$`, "m")
+    );
+    return match ? match[1] : "";
+  }
+
   function onFileFetched(fileText) {
-    // Replace this function with your own processing.
-    // This template deliberately does not eval() remote code or replace the
-    // installed Tampermonkey script.
-    const versionMatch = fileText.match(/^\s*\/\/\s*@version\s+(.+?)\s*$/m);
+    const hasMetadataBlock =
+      /^\s*\/\/\s*==UserScript==/m.test(fileText) &&
+      /^\s*\/\/\s*==\/UserScript==/m.test(fileText);
+
+    if (!hasMetadataBlock) {
+      throw new Error(
+        "Refusing to execute a response without a userscript metadata block."
+      );
+    }
+
+    const remoteName = getMetadataValue(fileText, "name");
+    const remoteVersion = getMetadataValue(fileText, "version");
+
+    if (
+      CONFIG.expectedRemoteName &&
+      remoteName !== CONFIG.expectedRemoteName
+    ) {
+      throw new Error(
+        `Remote @name "${remoteName}" does not match expected ` +
+        `"${CONFIG.expectedRemoteName}".`
+      );
+    }
 
     console.log(
-      "[Private GitHub] Remote @version:",
-      versionMatch ? versionMatch[1] : "not found"
+      `[Private GitHub] Remote script: "${remoteName || "unnamed script"}"` +
+      `${remoteVersion ? `, version ${remoteVersion}` : ""}`
     );
-    console.log("[Private GitHub] File contents:", fileText);
+
+    if (!CONFIG.executeRemote) {
+      console.log("[Private GitHub] Execution is disabled by CONFIG.executeRemote.");
+      return;
+    }
+
+    // Direct eval preserves access to the loader's Tampermonkey sandbox and
+    // GM_* bindings. The function wrapper avoids top-level var collisions.
+    // Remote metadata tags are comments here; Tampermonkey does not process them.
+    const source = `(function () {\n${fileText}\n}).call(this);`;
+    eval(`${source}\n//# sourceURL=${getUrl()}`);
   }
 
   function fetchFile() {
@@ -163,7 +206,11 @@
           return;
         }
 
-        onFileFetched(getFileText(response));
+        try {
+          onFileFetched(getFileText(response));
+        } catch (error) {
+          console.error("[Private GitHub] Could not execute remote script:", error);
+        }
       },
       onerror: error => {
         console.error("[Private GitHub] Request failed:", error);
