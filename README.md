@@ -1,2 +1,3 @@
 # private-github-userscript-loader
-Private GitHub userscript loader
+
+Load Tampermonkey userscript from private Github repo using a fine-grained personal access token
