@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         Private GitHub userscript loader
 // @namespace    local.private-github-file-fetcher
-// @version      2.0.0
+// @version      2.1.0
 // @description  Fetch and execute a private GitHub userscript with a fine-grained PAT
 // @match        https://example.com/*
+// @run-at       document-end
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -29,6 +30,10 @@
 
     // Optional: require an exact remote @name before executing, or "" to skip.
     expectedRemoteName: "",
+
+    // If the remote script synchronously assigns document.onreadystatechange
+    // after the current state's event fired, replay that current state once.
+    replayReadyState: true,
 
     // Recommended: false. The Contents API is GitHub's documented,
     // PAT-authenticated way to obtain raw file contents.
@@ -120,6 +125,45 @@
     return match ? match[1] : "";
   }
 
+  function replayCurrentReadyState(previousHandler) {
+    if (!CONFIG.replayReadyState || document.readyState === "loading") {
+      return;
+    }
+
+    const remoteHandler = document.onreadystatechange;
+
+    if (
+      typeof remoteHandler !== "function" ||
+      remoteHandler === previousHandler
+    ) {
+      return;
+    }
+
+    let lastState = null;
+    const wrappedHandler = function (event) {
+      if (document.readyState === lastState) return;
+      lastState = document.readyState;
+      return remoteHandler.call(this, event);
+    };
+
+    document.onreadystatechange = wrappedHandler;
+
+    // Call only the remote handler, rather than dispatching a document event
+    // that would also duplicate notifications for other scripts' listeners.
+    const event = new Event("readystatechange");
+
+    try {
+      Object.defineProperties(event, {
+        target: { value: document },
+        currentTarget: { value: document }
+      });
+    } catch {
+      // Some browsers expose non-configurable event properties.
+    }
+
+    wrappedHandler.call(document, event);
+  }
+
   function onFileFetched(fileText) {
     const hasMetadataBlock =
       /^\s*\/\/\s*==UserScript==/m.test(fileText) &&
@@ -157,8 +201,10 @@
     // Direct eval preserves access to the loader's Tampermonkey sandbox and
     // GM_* bindings. The function wrapper avoids top-level var collisions.
     // Remote metadata tags are comments here; Tampermonkey does not process them.
+    const previousReadyStateHandler = document.onreadystatechange;
     const source = `(function () {\n${fileText}\n}).call(this);`;
     eval(`${source}\n//# sourceURL=${getUrl()}`);
+    replayCurrentReadyState(previousReadyStateHandler);
   }
 
   function fetchFile() {
